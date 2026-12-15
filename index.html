@@ -241,7 +241,6 @@ function loadData(){
   if(s){try{appState=JSON.parse(s);}catch(e){}}
   if(!appState.classes?.length){const c=newClass('새 학급 1');appState.classes=[c];appState.currentClassId=c.id;}
   else if(!appState.currentClassId){appState.currentClassId=appState.classes[0].id;}
-  const sg=localStorage.getItem('separationGroups');
   updateSepStatus();syncUI();
 }
 function newClass(name){return{id:'class_'+Date.now(),name,title:name,students:[],totalSeats:25,cols:6,isTeacherView:false};}
@@ -274,6 +273,7 @@ function updateGridSettings(){
 }
 function syncUI(){
   const cur=getCur();if(!cur)return;
+  updateSepStatus(); // 학급 전환·추가·삭제·복원 시 항상 해당 학급의 분리 그룹으로 맞춤
   const sel=document.getElementById('class-select');sel.innerHTML='';
   appState.classes.forEach(c=>{const o=document.createElement('option');o.value=c.id;o.text=c.name;if(c.id===appState.currentClassId)o.selected=true;sel.appendChild(o);});
   document.getElementById('class-title').value=cur.title||'';
@@ -284,11 +284,19 @@ function syncUI(){
   applyTeacherViewDOM(isTeacherView);
   renderClassroom();renderUnassignedList();
 }
-function backupData(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(appState)],{type:'application/json'}));a.download=`자리배치_백업_${new Date().toISOString().slice(0,10)}.json`;a.click();}
+function backupData(){
+  // 분리 배치 그룹도 함께 백업 (다른 컴퓨터에서 복원해도 유지되도록)
+  const sep={};appState.classes.forEach(c=>{const g=loadSepGroupsFor(c.id);if(g.length)sep[c.id]=g;});
+  const data={...appState,separationGroupsByClass:sep};
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));a.download=`자리배치_백업_${new Date().toISOString().slice(0,10)}.json`;a.click();
+}
 function restoreData(e){
   const file=e.target.files[0];if(!file)return;
   const r=new FileReader();
-  r.onload=ev=>{try{const d=JSON.parse(ev.target.result);if(d?.classes){if(confirm('덮어씁니다. 계속?')){appState=d;saveData();syncUI();showToast('✅ 복원 완료!');}}else alert('올바른 파일이 아닙니다.');}catch{alert('파일 읽기 오류');}e.target.value='';};
+  r.onload=ev=>{try{const d=JSON.parse(ev.target.result);if(d?.classes){if(confirm('덮어씁니다. 계속?')){
+    const sep=d.separationGroupsByClass;delete d.separationGroupsByClass;
+    if(sep&&typeof sep==='object')Object.entries(sep).forEach(([id,g])=>{if(Array.isArray(g))localStorage.setItem(getSepKey(id),JSON.stringify(g));});
+    appState=d;saveData();syncUI();showToast('✅ 복원 완료!');}}else alert('올바른 파일이 아닙니다.');}catch{alert('파일 읽기 오류');}e.target.value='';};
   r.readAsText(file);
 }
 
@@ -388,6 +396,9 @@ function downloadSample(){
 
 // 분리 배치 설정 화면
 function getSepKey(classId){return 'separationGroups_'+classId;}
+function loadSepGroupsFor(classId){
+  try{const g=JSON.parse(localStorage.getItem(getSepKey(classId))||'[]');return Array.isArray(g)?g.filter(x=>Array.isArray(x)&&x.length):[];}catch(e){return [];}
+}
 function loadSepScreen(){
   const sel=document.getElementById('sep-class-select');sel.innerHTML='';
   if(!appState.classes?.length){sel.innerHTML='<option>학급 없음</option>';}
@@ -448,25 +459,22 @@ function renderSepGroups(){
 function addSepGroup(){separationGroups.push([]);renderSepGroups();}
 function removeSepGroup(idx){separationGroups.splice(idx,1);renderSepGroups();}
 function removeSepStudent(gidx,name){separationGroups[gidx]=separationGroups[gidx].filter(n=>n!==name);renderSepGroups();}
-function clearSepGroups(){separationGroups=[];localStorage.removeItem('separationGroups');renderSepGroups();showToast('🔄 초기화 완료');}
+function clearSepGroups(){
+  const classId=document.getElementById('sep-class-select').value;
+  separationGroups=[];localStorage.removeItem(getSepKey(classId));renderSepGroups();showToast('🔄 초기화 완료');
+}
 function saveSepAndGo(){
   const classId=document.getElementById('sep-class-select').value;
   separationGroups=separationGroups.filter(g=>g.length>0);
   localStorage.setItem(getSepKey(classId),JSON.stringify(separationGroups));
-  // 현재 자리배치 화면의 학급과 같으면 메모리도 갱신
-  if(classId===appState.currentClassId){
-    const sg=localStorage.getItem(getSepKey(appState.currentClassId));
-    separationGroups=sg?JSON.parse(sg):[];
-  }
-  updateSepStatus();showToast('✅ 분리 배치 저장 완료!');showScreen('seating-screen');loadData();
+  // 설정한 학급으로 자리배치 화면을 연다 (다른 학급이 열려 있으면 그룹이 엇갈리던 문제 방지)
+  if(appState.classes.some(c=>c.id===classId)){appState.currentClassId=classId;saveData();}
+  showToast('✅ 분리 배치 저장 완료!');showScreen('seating-screen');loadData();
 }
 function updateSepStatus(){
   // 분리 배치 상태는 학생들에게 보이지 않도록 표시하지 않음
-  // 자리배치 화면 로드 시 현재 학급의 분리배치 그룹 불러오기
-  if(appState.currentClassId){
-    const sg=localStorage.getItem(getSepKey(appState.currentClassId));
-    separationGroups=sg?JSON.parse(sg):[];
-  }
+  // 현재 학급의 분리배치 그룹 불러오기
+  separationGroups=appState.currentClassId?loadSepGroupsFor(appState.currentClassId):[];
 }
 
 // 자리 배치 렌더링
@@ -592,37 +600,21 @@ function shuffleSeats(){
   const total=cur.totalSeats,cols=cur.cols;
   const closed=cur.closedSeats||[];
   document.querySelectorAll('.seat-card.occupied').forEach(s=>s.classList.add('shuffling'));
+  // 섞기 직전에 '현재 학급'의 분리 그룹을 저장소에서 다시 읽는다 (학급 전환 후 이전 학급 그룹이 쓰이던 문제 방지)
+  const groups=loadSepGroupsFor(cur.id);separationGroups=groups;
   setTimeout(()=>{
-    const locked=cur.students.filter(s=>s.locked&&s.seatIdx!==null);
-    const toAssign=cur.students.filter(s=>!s.locked).map(s=>{s.seatIdx=null;return s;});
+    const locked=cur.students.filter(s=>s.locked&&s.seatIdx!==null&&s.seatIdx<total);
+    const toAssign=cur.students.filter(s=>!locked.includes(s)).map(s=>{s.seatIdx=null;s.locked=false;return s;});
+    const lockedSeats=new Set(locked.map(s=>s.seatIdx));
     const available=[];
-    for(let i=0;i<total;i++){if(!locked.find(s=>s.seatIdx===i)&&!closed.includes(i))available.push(i);}
-    const assignments=new Array(total).fill(null);
-    locked.forEach(s=>assignments[s.seatIdx]=s.name);
-    let success=false;
-    for(let attempt=0;attempt<200&&!success;attempt++){
-      const tmp=[...assignments];
-      const sa=[...available].sort(()=>Math.random()-0.5);
-      const ss=[...toAssign].sort(()=>Math.random()-0.5);
-      let ok=true;
-      for(let i=0;i<ss.length;i++){
-        let placed=false;
-        for(let j=0;j<sa.length;j++){
-          const si=sa[(i+j)%sa.length];
-          if(tmp[si]===null&&canPlace(ss[i].name,si,tmp,cols,total)){tmp[si]=ss[i].name;placed=true;break;}
-        }
-        if(!placed){ok=false;break;}
-      }
-      if(ok){
-        toAssign.forEach(s=>{const idx=tmp.indexOf(s.name);if(idx!==-1)s.seatIdx=idx;});
-        success=true;
-      }
-    }
-    if(!success){
-      const sa=[...available].sort(()=>Math.random()-0.5);
-      toAssign.sort(()=>Math.random()-0.5).forEach((s,i)=>{if(sa[i]!=null)s.seatIdx=sa[i];});
-    }
-    saveData();renderClassroom();renderUnassignedList();showToast('🎉 자리 배치 완료!');
+    for(let i=0;i<total;i++){if(!lockedSeats.has(i)&&!closed.includes(i))available.push(i);}
+    const result=computeSeating(toAssign,locked,available,cols,total,groups);
+    result.seatOf.forEach((idx,s)=>{s.seatIdx=idx;});
+    saveData();renderClassroom();renderUnassignedList();
+    // 학생들이 보는 화면이므로 '분리' 같은 단어는 쓰지 않는다
+    if(result.violations>0)showToast('⚠️ 일부 배치 조건을 지킬 수 없었어요. 좌석·열 수나 고정석을 확인해주세요.');
+    else if(result.unplaced>0)showToast(`⚠️ 좌석이 부족해 ${result.unplaced}명이 미배정되었어요.`);
+    else showToast('🎉 자리 배치 완료!');
   },500);
 }
 function resetSeats(){
@@ -638,14 +630,102 @@ function getAdjacentIndices(idx,cols,total){
   });
   return adj;
 }
-function canPlace(name,idx,assignments,cols,total){
-  const groups=separationGroups.filter(g=>g.includes(name));if(!groups.length)return true;
-  for(const adjIdx of getAdjacentIndices(idx,cols,total)){
-    const adjName=assignments[adjIdx];if(!adjName)continue;
-    for(const g of groups){if(g.includes(adjName))return false;}
+// === 분리배치 엔진 시작 ===
+function shuffleArr(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
+// 같은 분리 그룹 학생끼리는 상하좌우·대각선(8방향)으로 붙지 않게 배치한다.
+// toAssign: 배치할 학생, locked: 고정석 학생(seatIdx 유지), available: 비어 있는 좌석 번호
+// 반환: {seatOf: Map(학생→좌석), violations: 붙어버린 쌍 수, unplaced: 미배정 인원}
+function computeSeating(toAssign,locked,available,cols,total,groups){
+  const key=n=>String(n).trim();
+  const mates=new Map();
+  (groups||[]).forEach(g=>{
+    const names=[...new Set(g.map(key))];
+    names.forEach(n=>{if(!mates.has(n))mates.set(n,new Set());names.forEach(m=>{if(m!==n)mates.get(n).add(m);});});
+  });
+  const adj=[];for(let i=0;i<total;i++)adj.push(getAdjacentIndices(i,cols,total));
+  const occ=new Array(total).fill(null);
+  locked.forEach(s=>{occ[s.seatIdx]=key(s.name);});
+  const conflictsAt=(name,idx)=>{const ms=mates.get(name);if(!ms)return 0;let c=0;for(const a of adj[idx]){if(occ[a]!==null&&ms.has(occ[a]))c++;}return c;};
+  const isCons=s=>{const ms=mates.get(key(s.name));return !!(ms&&ms.size);};
+  // 좌석이 모자라면 분리 대상 학생을 먼저 앉히고 나머지는 미배정
+  let cons=shuffleArr(toAssign.filter(isCons)),free=shuffleArr(toAssign.filter(s=>!isCons(s)));
+  if(cons.length>available.length)cons=cons.slice(0,available.length);
+  free=free.slice(0,available.length-cons.length);
+  const N=cons.length,names=cons.map(s=>key(s.name)),placed=new Array(N).fill(-1);
+  const domain=k=>available.filter(i=>occ[i]===null&&conflictsAt(names[k],i)===0);
+  // 1) 백트래킹 (가장 앉을 곳이 적은 학생부터, 좌석 순서는 무작위) - 시간 제한 내 재시작
+  const deadline=Date.now()+400;let solved=N===0;
+  for(let restart=0;!solved&&Date.now()<deadline;restart++){
+    let nodes=0;const limit=3000*(restart+1);
+    const bt=depth=>{
+      if(depth===N)return true;
+      if(++nodes>limit||(nodes%256===0&&Date.now()>deadline))return false;
+      let best=-1,bestDom=null;
+      for(let k=0;k<N;k++){if(placed[k]!==-1)continue;const d=domain(k);if(!d.length)return false;if(!bestDom||d.length<bestDom.length){best=k;bestDom=d;}}
+      for(const s of shuffleArr(bestDom)){
+        occ[s]=names[best];placed[best]=s;
+        if(bt(depth+1))return true;
+        occ[s]=null;placed[best]=-1;
+        if(nodes>limit)return false;
+      }
+      return false;
+    };
+    solved=bt(0);
+    if(!solved){placed.forEach((s,k)=>{if(s!==-1){occ[s]=null;placed[k]=-1;}});}
   }
-  return true;
+  // 2) 백트래킹으로 못 찾으면: 충돌 최소화 지역 탐색 (빈자리로 이동 또는 두 학생 자리 맞바꾸기)
+  //    빡빡한 경우의 해를 찾거나, 정말 불가능하면 붙는 쌍이 최소인 배치를 남긴다
+  if(!solved){
+    const who=new Array(total).fill(-1);
+    const order=[...Array(N).keys()].sort((a,b)=>mates.get(names[b]).size-mates.get(names[a]).size);
+    order.forEach(k=>{
+      const empty=shuffleArr(available.filter(i=>occ[i]===null));
+      let bestS=empty[0],bestC=Infinity;
+      for(const s of empty){const c=conflictsAt(names[k],s);if(c<bestC){bestC=c;bestS=s;}}
+      occ[bestS]=names[k];placed[k]=bestS;who[bestS]=k;
+    });
+    const put=(k,s)=>{occ[s]=names[k];placed[k]=s;who[s]=k;};
+    const clear=s=>{occ[s]=null;who[s]=-1;};
+    const sumConf=()=>{let c=0;for(let k=0;k<N;k++)c+=conflictsAt(names[k],placed[k]);return c;};
+    let curC=sumConf(),bestC=curC,bestPlaced=[...placed];
+    const lsDeadline=Date.now()+900;
+    for(let it=0;curC>0&&Date.now()<lsDeadline;it++){
+      const bad=[];for(let k=0;k<N;k++)if(conflictsAt(names[k],placed[k])>0)bad.push(k);
+      const k=bad[Math.floor(Math.random()*bad.length)],from=placed[k];
+      const moves=[];
+      for(const s of available){
+        if(s===from)continue;const j=who[s];
+        let before,after;
+        if(j===-1){before=conflictsAt(names[k],from);clear(from);after=conflictsAt(names[k],s);put(k,from);}
+        else{
+          before=conflictsAt(names[k],from)+conflictsAt(names[j],s);
+          put(k,s);put(j,from);after=conflictsAt(names[k],s)+conflictsAt(names[j],from);put(k,from);put(j,s);
+        }
+        moves.push([after-before,s]);
+      }
+      if(!moves.length)break;
+      let pick;
+      if(Math.random()<0.08)pick=moves[Math.floor(Math.random()*moves.length)];
+      else{const m=Math.min(...moves.map(x=>x[0]));const c=moves.filter(x=>x[0]===m);pick=c[Math.floor(Math.random()*c.length)];}
+      const s=pick[1],j=who[s];
+      if(j===-1){clear(from);put(k,s);}else{put(k,s);put(j,from);}
+      curC=sumConf();
+      if(curC<bestC){bestC=curC;bestPlaced=[...placed];}
+    }
+    // 가장 좋았던 배치로 되돌림
+    placed.forEach(s=>clear(s));
+    bestPlaced.forEach((s,k)=>put(k,s));
+  }
+  const seatOf=new Map();
+  cons.forEach((s,k)=>seatOf.set(s,placed[k]));
+  const rest=shuffleArr(available.filter(i=>occ[i]===null));
+  free.forEach((s,i)=>{seatOf.set(s,rest[i]);occ[rest[i]]=key(s.name);});
+  // 최종 검증: 실제로 붙어 앉은 같은 그룹 쌍 수 (고정석 포함)
+  let violations=0;
+  for(let i=0;i<total;i++){if(occ[i]===null)continue;const ms=mates.get(occ[i]);if(!ms)continue;for(const a of adj[i]){if(a>i&&occ[a]!==null&&ms.has(occ[a]))violations++;}}
+  return {seatOf,violations,unplaced:toAssign.length-cons.length-free.length};
 }
+// === 분리배치 엔진 끝 ===
 function toggleTeacherView(){
   const cur=getCur();isTeacherView=!isTeacherView;cur.isTeacherView=isTeacherView;saveData();
   applyTeacherViewDOM(isTeacherView);
