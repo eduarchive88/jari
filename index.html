@@ -463,8 +463,43 @@ function clearSepGroups(){
   const classId=document.getElementById('sep-class-select').value;
   separationGroups=[];localStorage.removeItem(getSepKey(classId));renderSepGroups();showToast('🔄 초기화 완료');
 }
+// 교사만 보는 설정 화면에서, 현재 좌석 구성으로 분리 배치가 가능한지 미리 확인한다
+// 반환: 붙어 앉을 수밖에 없는 그룹 목록 [{no:화면상 그룹 번호, size, pairs}]
+function checkSepFeasibility(cls,groups){
+  if(!cls?.students?.length)return [];
+  const total=cls.totalSeats||25,cols=cls.cols||6,closed=cls.closedSeats||[];
+  const locked=cls.students.filter(s=>s.locked&&s.seatIdx!==null&&s.seatIdx<total);
+  const lockedSeats=new Set(locked.map(s=>s.seatIdx));
+  const toAssign=cls.students.filter(s=>!locked.includes(s));
+  const available=[];for(let i=0;i<total;i++){if(!lockedSeats.has(i)&&!closed.includes(i))available.push(i);}
+  const valid=groups.filter(g=>g.length>1);if(!valid.length)return [];
+  const r=computeSeating(toAssign,locked,available,cols,total,valid);
+  if(!r.violations)return [];
+  const seat=new Map();locked.forEach(s=>seat.set(String(s.name).trim(),s.seatIdx));
+  r.seatOf.forEach((idx,s)=>{if(idx!=null)seat.set(String(s.name).trim(),idx);});
+  const near=(a,b)=>Math.abs(Math.floor(a/cols)-Math.floor(b/cols))<=1&&Math.abs(a%cols-b%cols)<=1;
+  const out=[];
+  groups.forEach((g,gi)=>{
+    const names=[...new Set(g.map(n=>String(n).trim()))];let pairs=0;
+    for(let i=0;i<names.length;i++)for(let j=i+1;j<names.length;j++){const a=seat.get(names[i]),b=seat.get(names[j]);if(a!=null&&b!=null&&near(a,b))pairs++;}
+    if(pairs)out.push({no:gi+1,size:names.length,pairs});
+  });
+  return out;
+}
 function saveSepAndGo(){
   const classId=document.getElementById('sep-class-select').value;
+  const cls=appState.classes.find(c=>c.id===classId);
+  const problems=checkSepFeasibility(cls,separationGroups);
+  if(problems.length){
+    const total=cls.totalSeats||25,cols=cls.cols||6,closedN=(cls.closedSeats||[]).filter(i=>i<total).length;
+    const lockedN=cls.students.filter(s=>s.locked&&s.seatIdx!==null).length;
+    let layout=`좌석 ${total}석, ${cols}열`;if(closedN)layout+=`, 닫힌 좌석 ${closedN}개`;if(lockedN)layout+=`, 고정석 ${lockedN}명`;
+    let hint='';
+    if(total%cols===0&&!closedN&&!lockedN){const max=Math.ceil(total/cols/2)*Math.ceil(cols/2);hint=`\n(이 좌석 구성에서는 한 그룹에 최대 ${max}명까지 완전히 떨어뜨릴 수 있어요.)`;}
+    const list=problems.map(p=>`• 그룹 ${p.no} (${p.size}명)`).join('\n');
+    const msg=`⚠️ 현재 좌석 구성(${layout})으로는 아래 그룹 학생들을 모두 떨어뜨려 앉힐 수 없어요.\n\n${list}${hint}\n\n좌석·열 수를 늘리거나, 그룹 인원을 줄이거나, 그룹을 나눠 보세요.\n\n[확인] 그대로 저장 (최대한 떨어뜨려 배치하고, 자리배치 화면에는 아무 표시도 하지 않아요)\n[취소] 돌아가서 그룹 수정`;
+    if(!confirm(msg))return;
+  }
   separationGroups=separationGroups.filter(g=>g.length>0);
   localStorage.setItem(getSepKey(classId),JSON.stringify(separationGroups));
   // 설정한 학급으로 자리배치 화면을 연다 (다른 학급이 열려 있으면 그룹이 엇갈리던 문제 방지)
@@ -611,9 +646,9 @@ function shuffleSeats(){
     const result=computeSeating(toAssign,locked,available,cols,total,groups);
     result.seatOf.forEach((idx,s)=>{s.seatIdx=idx;});
     saveData();renderClassroom();renderUnassignedList();
-    // 학생들이 보는 화면이므로 '분리' 같은 단어는 쓰지 않는다
-    if(result.violations>0)showToast('⚠️ 일부 배치 조건을 지킬 수 없었어요. 좌석·열 수나 고정석을 확인해주세요.');
-    else if(result.unplaced>0)showToast(`⚠️ 좌석이 부족해 ${result.unplaced}명이 미배정되었어요.`);
+    // 학생들이 보는 화면이므로 분리 조건을 다 못 지켜도(result.violations>0) 아무 표시도 하지 않는다.
+    // 불가능한 구성은 교사 전용인 분리 배치 설정 화면에서 저장할 때 미리 경고한다.
+    if(result.unplaced>0)showToast(`⚠️ 좌석이 부족해 ${result.unplaced}명이 미배정되었어요.`);
     else showToast('🎉 자리 배치 완료!');
   },500);
 }
